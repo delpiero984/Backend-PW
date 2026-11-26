@@ -1,0 +1,9 @@
+GET http://localhost:3000/locales
+
+###
+
+GET http://localhost:3000/locales/1
+
+###
+
+GET http://localhost:3000/locales/1/productos

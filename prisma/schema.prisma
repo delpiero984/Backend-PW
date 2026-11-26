@@ -1,0 +1,95 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+model Local {
+  id                       Int        @id @default(autoincrement())
+  nombre                   String
+  ubicacion                String
+  horario                  String
+  preparacion              String
+  calificacion             Float
+  cantidadCalificaciones   Int        @default(0)
+  abierto                  Boolean    @default(true)
+  imagen                   String
+  productos                Producto[]
+  carritos Carrito[]
+}
+
+model Producto {
+  id                Int     @id @default(autoincrement())
+  nombre            String
+  precio            Decimal @db.Decimal(10, 2)
+  categoria         String
+  descripcion       String
+  imagen            String
+  tiempoPreparacion Int
+  disponible        Boolean @default(true)
+  gruposOpciones GrupoOpcion[]
+  localId           Int
+  local             Local   @relation(fields: [localId], references: [id])
+  detallesCarrito DetalleCarrito[]
+}
+model GrupoOpcion {
+  id            Int      @id @default(autoincrement())
+  nombre        String
+  obligatorio   Boolean
+  multiple      Boolean
+
+  productoId    Int
+  producto      Producto @relation(fields: [productoId], references: [id])
+  opciones      Opcion[]
+}
+
+model Opcion {
+  id          Int     @id @default(autoincrement())
+  nombre      String
+  precio      Decimal @db.Decimal(10, 2)
+
+  grupoId     Int
+  grupo       GrupoOpcion @relation(fields: [grupoId], references: [id])
+  opcionesCarrito OpcionCarrito[]
+}
+model Carrito {
+  id        Int @id @default(autoincrement())
+  usuarioId Int @unique
+  localId   Int?
+
+  local     Local? @relation(fields: [localId], references: [id])
+  detalles  DetalleCarrito[]
+}
+
+model DetalleCarrito {
+  id         Int @id @default(autoincrement())
+  cantidad   Int @default(1)
+  nota       String?
+
+  carritoId  Int
+  carrito    Carrito @relation(fields: [carritoId], references: [id], onDelete: Cascade)
+
+  productoId Int
+  producto   Producto @relation(fields: [productoId], references: [id])
+
+  opciones   OpcionCarrito[]
+}
+
+model OpcionCarrito {
+  id        Int @id @default(autoincrement())
+
+  detalleId Int
+  detalle   DetalleCarrito @relation(fields: [detalleId], references: [id], onDelete: Cascade)
+
+  opcionId  Int
+  opcion    Opcion @relation(fields: [opcionId], references: [id])
+
+  @@unique([detalleId, opcionId])
+}
