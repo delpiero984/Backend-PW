@@ -5,7 +5,7 @@ import { PrismaClient } from "./generated/prisma/client.ts"
 import "dotenv/config"
 
 
-const PORT = 3000
+const PORT = process.env.PORT || 3000
 
 const app = express()
 
@@ -33,11 +33,14 @@ function errorHTTP(status, message) {
 
 
 
-app.get("/locales", async function(req, resp) {
-    const locales = await prisma.local.findMany({ orderBy: { id: "asc" } })
+app.get("/locales", async function (req, resp) {
+    const locales = await prisma.locales.findMany({
+        omit: { contrasena: true },
+        orderBy: { id: "asc" }
+    })
     resp.json(locales)
 })
-app.get("/locales/:id", async function(req, resp) {
+app.get("/locales/:id", async function (req, resp) {
     const id = Number(req.params.id)
 
     if (!idValido(id)) {
@@ -45,10 +48,11 @@ app.get("/locales/:id", async function(req, resp) {
         return
     }
 
-    const local = await prisma.local.findUnique({
+    const local = await prisma.locales.findUnique({
         where: {
             id: id
-        }
+        },
+        omit: { contrasena: true }
     })
 
     if (local == null) {
@@ -60,7 +64,7 @@ app.get("/locales/:id", async function(req, resp) {
 
     resp.json(local)
 })
-app.get("/locales/:id/productos", async function(req, resp) {
+app.get("/locales/:id/productos", async function (req, resp) {
 
     const id = Number(req.params.id)
 
@@ -82,7 +86,10 @@ app.get("/locales/:id/productos", async function(req, resp) {
         return
     }
 
-    const local = await prisma.local.findUnique({ where: { id: id } })
+    const local = await prisma.locales.findUnique({
+        where: { id: id },
+        select: { id: true }
+    })
 
     if (local == null) {
         resp.status(404).json({ message: "Local no encontrado" })
@@ -126,7 +133,7 @@ app.get("/locales/:id/productos", async function(req, resp) {
 
     resp.json(productos)
 })
-app.get("/carrito/:usuarioId", async function(req, resp) {
+app.get("/carrito/:usuarioId", async function (req, resp) {
 
     const usuarioId = Number(req.params.usuarioId)
 
@@ -142,7 +149,7 @@ app.get("/carrito/:usuarioId", async function(req, resp) {
             usuarioId: usuarioId
         },
         include: {
-            local: true,
+            local: { omit: { contrasena: true } },
             detalles: {
                 orderBy: { id: "asc" },
                 include: {
@@ -187,7 +194,7 @@ app.get("/carrito/:usuarioId", async function(req, resp) {
 
     resp.json(carrito)
 })
-app.get("/productos/:id", async function(req, resp) {
+app.get("/productos/:id", async function (req, resp) {
 
     const id = Number(req.params.id)
 
@@ -203,7 +210,7 @@ app.get("/productos/:id", async function(req, resp) {
             id: id
         },
         include: {
-            local: true,
+            local: { omit: { contrasena: true } },
             gruposOpciones: {
                 include: {
                     opciones: true
@@ -221,7 +228,7 @@ app.get("/productos/:id", async function(req, resp) {
 
     resp.json(producto)
 })
-app.post("/carrito/:usuarioId/validar", async function(req, resp) {
+app.post("/carrito/:usuarioId/validar", async function (req, resp) {
 
     const usuarioId = Number(req.params.usuarioId)
 
@@ -237,7 +244,7 @@ app.post("/carrito/:usuarioId/validar", async function(req, resp) {
             usuarioId: usuarioId
         },
         include: {
-            local: true,
+            local: { omit: { contrasena: true } },
             detalles: {
                 include: {
                     producto: true
@@ -286,7 +293,7 @@ app.post("/carrito/:usuarioId/validar", async function(req, resp) {
 
 
 // Agregar, cambiar de local o reemplazar un producto agotado.
-app.post("/carrito/:usuarioId", async function(req, resp) {
+app.post("/carrito/:usuarioId", async function (req, resp) {
 
     const usuarioId = Number(req.params.usuarioId)
     const {
@@ -330,13 +337,13 @@ app.post("/carrito/:usuarioId", async function(req, resp) {
     // Reintentar si Prisma detecta un conflicto.
     for (let intento = 1; intento <= 3; intento++) {
         try {
-            detalle = await prisma.$transaction(async function(tx) {
+            detalle = await prisma.$transaction(async function (tx) {
 
                 // Consultar y validar dentro de la misma transacción que guarda el carrito.
                 const producto = await tx.producto.findUnique({
                     where: { id: productoId },
                     include: {
-                        local: true,
+                        local: { omit: { contrasena: true } },
                         gruposOpciones: { include: { opciones: true } }
                     }
                 })
@@ -356,19 +363,43 @@ app.post("/carrito/:usuarioId", async function(req, resp) {
                 const opcionesValidas = producto.gruposOpciones.flatMap(grupo => grupo.opciones)
 
                 for (const opcionId of opciones) {
-                    if (!opcionesValidas.some(opcion => opcion.id === opcionId)) {
+
+                    let encontrado = false
+
+                    for (const opcion of opcionesValidas) {
+
+                        if (opcion.id === opcionId) {
+                            encontrado = true
+                            break
+                        }
+
+                    }
+
+                    if (!encontrado) {
                         throw errorHTTP(400, "Opción incorrecta")
                     }
                 }
 
                 for (const grupo of producto.gruposOpciones) {
-                    const seleccionadas = grupo.opciones.filter(opcion => opciones.includes(opcion.id))
 
-                    if (grupo.obligatorio && seleccionadas.length === 0) {
+                    let cantidadSeleccionadas = 0
+                    //Recorre las opciones del grupo, por ejemplo si estamos en tipo de pan recorre: integral,normal y ciabatta
+                    for (const opcion of grupo.opciones) {
+                        //Recorre los indicadores que selecciono el cliente como pan integral, queso extra, para llevar
+                        for (const opcionId of opciones) {
+
+                            if (opcion.id === opcionId) {
+                                cantidadSeleccionadas++
+                                break
+                            }
+                        }
+                    }
+
+                    if (grupo.obligatorio && cantidadSeleccionadas === 0) {
                         throw errorHTTP(400, "Debes seleccionar: " + grupo.nombre)
                     }
 
-                    if (!grupo.multiple && seleccionadas.length > 1) {
+                    if (!grupo.multiple && cantidadSeleccionadas > 1) {
                         throw errorHTTP(400, "Solo puedes elegir una opción de " + grupo.nombre)
                     }
                 }
@@ -403,6 +434,16 @@ app.post("/carrito/:usuarioId", async function(req, resp) {
                 }
 
                 if (carrito == null) {
+                    // El usuario debe existir por la nueva relación con usuarios.
+                    const usuario = await tx.usuarios.findUnique({
+                        where: { id: usuarioId },
+                        select: { id: true }
+                    })
+
+                    if (usuario == null) {
+                        throw errorHTTP(404, "Usuario no encontrado")
+                    }
+
                     carrito = await tx.carrito.create({
                         data: { usuarioId: usuarioId, localId: producto.localId }
                     })
@@ -455,9 +496,11 @@ app.post("/carrito/:usuarioId", async function(req, resp) {
 
                     // Consolidar también las filas duplicadas de esta configuración.
                     if (iguales.length > 1) {
-                        await tx.detalleCarrito.deleteMany({
-                            where: { id: { in: iguales.slice(1).map(item => item.id) } }
-                        })
+                        for (let i = 1; i < iguales.length; i++) {
+                            await tx.detalleCarrito.delete({
+                                where: { id: iguales[i].id }
+                            })
+                        }
                     }
 
                     return await tx.detalleCarrito.update({
@@ -495,7 +538,7 @@ app.post("/carrito/:usuarioId", async function(req, resp) {
     resp.status(201).json(detalle)
 })
 
-app.put("/carrito/:usuarioId/:detalleId", async function(req, resp) {
+app.put("/carrito/:usuarioId/:detalleId", async function (req, resp) {
 
     const usuarioId = Number(req.params.usuarioId)
     const detalleId = Number(req.params.detalleId)
@@ -512,13 +555,13 @@ app.put("/carrito/:usuarioId/:detalleId", async function(req, resp) {
     // Reintentar si Prisma detecta un conflicto.
     for (let intento = 1; intento <= 3; intento++) {
         try {
-            actualizado = await prisma.$transaction(async function(tx) {
+            actualizado = await prisma.$transaction(async function (tx) {
                 const detalle = await tx.detalleCarrito.findFirst({
                     where: {
                         id: detalleId,
                         carrito: { usuarioId: usuarioId }
                     },
-                    include: { producto: { include: { local: true } } }
+                    include: { producto: { include: { local: { omit: { contrasena: true } } } } }
                 })
 
                 if (detalle == null) {
@@ -559,7 +602,7 @@ app.put("/carrito/:usuarioId/:detalleId", async function(req, resp) {
     resp.json(actualizado)
 })
 
-app.delete("/carrito/:usuarioId/:detalleId", async function(req, resp) {
+app.delete("/carrito/:usuarioId/:detalleId", async function (req, resp) {
 
     const usuarioId = Number(req.params.usuarioId)
     const detalleId = Number(req.params.detalleId)
@@ -578,7 +621,7 @@ app.delete("/carrito/:usuarioId/:detalleId", async function(req, resp) {
     // Reintentar si Prisma detecta un conflicto.
     for (let intento = 1; intento <= 3; intento++) {
         try {
-            eliminado = await prisma.$transaction(async function(tx) {
+            eliminado = await prisma.$transaction(async function (tx) {
 
                 const detalle = await tx.detalleCarrito.findFirst({
                     where: {
@@ -641,7 +684,7 @@ app.delete("/carrito/:usuarioId/:detalleId", async function(req, resp) {
         message: "Producto eliminado correctamente"
     })
 })
-app.delete("/carrito/:usuarioId", async function(req, resp) {
+app.delete("/carrito/:usuarioId", async function (req, resp) {
 
     const usuarioId = Number(req.params.usuarioId)
 
@@ -655,7 +698,7 @@ app.delete("/carrito/:usuarioId", async function(req, resp) {
     // Reintentar si Prisma detecta un conflicto.
     for (let intento = 1; intento <= 3; intento++) {
         try {
-            await prisma.$transaction(async function(tx) {
+            await prisma.$transaction(async function (tx) {
 
                 const carrito = await tx.carrito.findUnique({
                     where: {
@@ -699,11 +742,11 @@ app.delete("/carrito/:usuarioId", async function(req, resp) {
     })
 })
 // Respuestas JSON también cuando no existe una ruta o falla una consulta.
-app.use(function(req, resp) {
+app.use(function (req, resp) {
     resp.status(404).json({ message: "Ruta no encontrada" })
 })
 
-app.use(function(error, req, resp, next) {
+app.use(function (error, req, resp, next) {
     if (resp.headersSent) {
         return next(error)
     }
@@ -732,6 +775,6 @@ app.use(function(error, req, resp, next) {
     resp.status(500).json({ message: "Error interno del servidor" })
 })
 
-app.listen(PORT, function() {
+app.listen(PORT, "0.0.0.0", function () {
     console.log(`Servidor funcionando en puerto ${PORT}`)
 })

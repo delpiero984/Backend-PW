@@ -7,6 +7,8 @@ const adapter = new PrismaPg({
 })
 const prisma = new PrismaClient({ adapter })
 
+// SEED PARA DESARROLLO LOCAL. No usar estas cuentas ni RUC ficticios en producción.
+// Contraseña de prueba en texto plano: Campus123! Solo para desarrollo local.
 // Datos extraídos de las cinco cartas del frontend Campus Pide.
 // No se copian los IDs locales de React: PostgreSQL genera IDs únicos.
 const catalogo = [
@@ -227,19 +229,48 @@ async function cargarOpciones(producto) {
     }
 }
 
+// Identidades ficticias: los RUC y teléfonos son únicamente datos de prueba.
+const cuentasLocales = [
+    { ruc: "20000000001", sede: "monterrico", correo: "cafeteria@campus.example", telefono: "900000101", contrasena: "Campus123!" },
+    { ruc: "20000000002", sede: "monterrico", correo: "sangucheria@campus.example", telefono: "900000102", contrasena: "Campus123!" },
+    { ruc: "20000000003", sede: "monterrico", correo: "biblioteca@campus.example", telefono: "900000103", contrasena: "Campus123!" },
+    { ruc: "20000000004", sede: "monterrico", correo: "menu@campus.example", telefono: "900000104", contrasena: "Campus123!" },
+    { ruc: "20000000005", sede: "monterrico", correo: "jugueria@campus.example", telefono: "900000105", contrasena: "Campus123!" },
+]
+
+const usuariosPrueba = [
+    { nombres: "Usuario", apellidos: "Prueba", correo: "usuario1@campus.example", telefono: "900000201", contrasena: "Campus123!" },
+    { nombres: "Alumno", apellidos: "Demo", correo: "usuario2@campus.example", telefono: "900000202", contrasena: "Campus123!" },
+]
+
 async function main() {
-    for (const carta of catalogo) {
-        const existente = await prisma.local.findFirst({
-            where: { nombre: carta.local.nombre }
+    const usuarios = []
+    for (const datos of usuariosPrueba) {
+        const usuario = await prisma.usuarios.upsert({
+            where: { correo: datos.correo },
+            update: { contrasena: datos.contrasena },
+            create: datos
+        })
+        usuarios.push(usuario)
+    }
+
+    let productoDemo = null
+    let cantidadProductos = 0
+
+    for (let i = 0; i < catalogo.length; i++) {
+        const carta = catalogo[i]
+        const local = await prisma.locales.upsert({
+            where: { nombre: carta.local.nombre },
+            // No sustituir credenciales de un local existente.
+            update: carta.local,
+            create: { ...carta.local, ...cuentasLocales[i] }
         })
 
-        let local
-        if (existente) {
-            local = await prisma.local.update({
-                where: { id: existente.id }, data: carta.local
+        if (local.correo === cuentasLocales[i].correo) {
+            await prisma.locales.update({
+                where: { id: local.id },
+                data: { contrasena: cuentasLocales[i].contrasena }
             })
-        } else {
-            local = await prisma.local.create({ data: carta.local })
         }
 
         for (const datos of carta.productos) {
@@ -259,12 +290,63 @@ async function main() {
             }
 
             await cargarOpciones(producto)
+            cantidadProductos++
+            if (i === 0 && producto.nombre === "Pan con palta") {
+                productoDemo = producto
+            }
         }
 
         console.log(local.nombre + ": " + carta.productos.length + " productos cargados")
     }
 
-    console.log("Catálogo cargado: 5 locales y 120 productos del frontend")
+    // Primer usuario: carrito vacío, listo para probar el frontend.
+    // Si ya existe, se conserva el contenido del carrito.
+    await prisma.carrito.upsert({
+        where: { usuarioId: usuarios[0].id },
+        update: {},
+        create: { usuarioId: usuarios[0].id, localId: null }
+    })
+
+    // Segundo usuario: carrito de ejemplo con un detalle y sus opciones.
+    // No se modifica un carrito existente ni se duplican sus detalles.
+    if (productoDemo == null) throw new Error("No se encontró el producto de demostración")
+    const gruposDemo = await prisma.grupoOpcion.findMany({
+        where: { productoId: productoDemo.id },
+        include: { opciones: true }
+    })
+    const opcionesDemo = []
+    for (const grupo of gruposDemo) {
+        if (grupo.obligatorio) {
+            const nombreOpcion = grupo.nombre === "Tipo de pan" ? "Pan francés" : "En el local"
+            const opcion = grupo.opciones.find(opcion => opcion.nombre === nombreOpcion)
+            if (!opcion) throw new Error("Falta una opción obligatoria de " + grupo.nombre)
+            opcionesDemo.push({ opcionId: opcion.id })
+        }
+    }
+    const carritoDemo = await prisma.carrito.findUnique({
+        where: { usuarioId: usuarios[1].id }
+    })
+    if (carritoDemo == null) {
+        await prisma.carrito.create({
+            data: {
+                usuarioId: usuarios[1].id,
+                localId: productoDemo.localId,
+                detalles: {
+                    create: {
+                        productoId: productoDemo.id,
+                        cantidad: 2,
+                        nota: "Sin sal",
+                        opciones: { create: opcionesDemo }
+                    }
+                }
+            }
+        })
+    }
+
+    console.log("Catálogo cargado: " + catalogo.length + " locales y " + cantidadProductos + " productos")
+    console.log("Usuario de prueba (carrito inicialmente vacío): ID " + usuarios[0].id)
+    console.log("Usuario demo (carrito de ejemplo): ID " + usuarios[1].id)
+    console.log("Carga completada correctamente")
 }
 
 main()

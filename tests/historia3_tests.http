@@ -1,9 +1,284 @@
+### 01. Consultar todos los locales
+# Esperado: 200; no devuelve contraseñas.
 GET http://localhost:3000/locales
 
-###
 
+### 02. Consultar un local
+# Esperado: 200.
 GET http://localhost:3000/locales/1
 
-###
 
+### 03. Consultar catálogo de un local
+# Esperado: 200.
 GET http://localhost:3000/locales/1/productos
+
+
+### 04. Filtrar por nombre, categoría y precio máximo
+# Esperado: 200; solo productos que cumplen los tres filtros.
+GET http://localhost:3000/locales/1/productos?nombre=palta&categoria=Desayunos&precio=10
+
+
+### 05. Consultar producto y sus opciones de personalización
+# Esperado: 200; Pan con palta.
+GET http://localhost:3000/productos/2
+
+
+### 06. Consultar producto inexistente
+# Esperado: 404 Producto no encontrado.
+GET http://localhost:3000/productos/2147483647
+
+
+### 07. Vaciar carrito antes de comenzar
+# Esperado: 200.
+DELETE http://localhost:3000/carrito/1
+
+
+### 08. Validar carrito vacío
+# Esperado: 400 El carrito está vacío.
+POST http://localhost:3000/carrito/1/validar
+
+
+### 09. Agregar producto personalizado
+# Esperado: 201; cantidad 2. Guarda el id del detalle devuelto.
+POST http://localhost:3000/carrito/1
+Content-Type: application/json
+
+{
+    "productoId": 2,
+    "cantidad": 2,
+    "nota": "Sin sal",
+    "opciones": [
+        9,
+        13,
+        14
+    ]
+}
+
+
+### 10. Agrupar producto idéntico
+# Esperado: 201; mismo id del detalle, cantidad acumulada 3.
+POST http://localhost:3000/carrito/1
+Content-Type: application/json
+
+{
+    "productoId": 2,
+    "cantidad": 1,
+    "nota": "  Sin sal  ",
+    "opciones": [
+        14,
+        13,
+        9
+    ]
+}
+
+
+### 11. Agregar mismo producto con otra nota
+# Esperado: 201; crea otro detalle. 
+POST http://localhost:3000/carrito/1
+Content-Type: application/json
+
+{
+    "productoId": 2,
+    "cantidad": 1,
+    "nota": "Sin tomate",
+    "opciones": [
+        9,
+        13,
+        14
+    ]
+}
+
+
+### 12. Consultar carrito y comprobar subtotal
+# Esperado: 200; subtotal.
+GET http://localhost:3000/carrito/1
+
+
+### 13. Rechazar cantidad mayor a 50
+# Esperado: 400 La cantidad máxima es 50.
+POST http://localhost:3000/carrito/1
+Content-Type: application/json
+
+{
+    "productoId": 2,
+    "cantidad": 51,
+    "nota": "Sin sal",
+    "opciones": [
+        9,
+        13,
+        14
+    ]
+}
+
+
+### 14. Rechazar opción que no pertenece al producto
+# Esperado: 400 Opción incorrecta.
+POST http://localhost:3000/carrito/1
+Content-Type: application/json
+
+{
+    "productoId": 2,
+    "cantidad": 1,
+    "nota": "Sin sal",
+    "opciones": [
+        9,
+        13,
+        999999
+    ]
+}
+
+
+### 15. Rechazar opción obligatoria no seleccionada
+# Esperado: 400 Debes seleccionar: Tipo de pan.
+POST http://localhost:3000/carrito/1
+Content-Type: application/json
+
+{
+    "productoId": 2,
+    "cantidad": 1,
+    "nota": "Sin sal",
+    "opciones": [
+        13
+    ]
+}
+
+
+### 16. Rechazar dos tipos de pan
+# Esperado: 400 Solo puedes elegir una opción de Tipo de pan.
+POST http://localhost:3000/carrito/1
+Content-Type: application/json
+
+{
+    "productoId": 2,
+    "cantidad": 1,
+    "nota": "Sin sal",
+    "opciones": [
+        9,
+        10,
+        13
+    ]
+}
+
+
+### 17. Rechazar producto agotado
+# Esperado: 409 Producto agotado.
+POST http://localhost:3000/carrito/1
+Content-Type: application/json
+
+{
+    "productoId": 5,
+    "cantidad": 1,
+    "opciones": [
+        21
+    ]
+}
+
+
+### 18. Rechazar producto de local cerrado
+# Esperado: 409 El local se encuentra cerrado.
+POST http://localhost:3000/carrito/1
+Content-Type: application/json
+
+{
+    "productoId": 97,
+    "cantidad": 1,
+    "opciones": [
+        289
+    ]
+}
+
+
+### 19. Aumentar cantidad con el botón +
+# Esperado: 200; cantidad 4.
+
+PUT http://localhost:3000/carrito/1/2
+Content-Type: application/json
+
+{
+    "cantidad": 4
+}
+
+
+### 20. Disminuir cantidad con el botón -
+# Esperado: 200; cantidad 3.
+
+PUT http://localhost:3000/carrito/1/2
+Content-Type: application/json
+
+{
+    "cantidad": 3
+}
+
+
+### 21. Validar carrito antes de elegir hora de recojo
+# Esperado: 200 Todos los productos están disponibles.
+POST http://localhost:3000/carrito/1/validar
+
+
+### 22. Eliminar un detalle específico
+# Esperado: 200; permanece el primer detalle.
+DELETE http://localhost:3000/carrito/1/3
+
+
+### 23. Detectar producto que se agotó dentro del carrito
+# Esperado: 409 Hay productos agotados.
+
+POST http://localhost:3000/carrito/1/validar
+
+
+### 24. Reemplazar producto agotado por otro del mismo local
+# Esperado: 201; elimina el detalle agotado y agrega Café pasado.
+
+POST http://localhost:3000/carrito/1
+Content-Type: application/json
+
+{
+    "productoId": 4,
+    "cantidad": 1,
+    "opciones": [
+        19
+    ],
+    "reemplazarDetalleId": 2
+}
+
+
+### 25. Intentar cambiar de local sin confirmación
+# Esperado: 409 El carrito contiene productos de otro local.
+POST http://localhost:3000/carrito/1
+Content-Type: application/json
+
+{
+    "productoId": 25,
+    "cantidad": 1,
+    "opciones": [
+        85,
+        88
+    ],
+    "cambiarLocal": false
+}
+
+
+### 26. Confirmar cambio de local
+# Esperado: 201; reemplaza los detalles anteriores por el producto del local 2.
+POST http://localhost:3000/carrito/1
+Content-Type: application/json
+
+{
+    "productoId": 25,
+    "cantidad": 1,
+    "opciones": [
+        85,
+        88
+    ],
+    "cambiarLocal": true
+}
+
+
+### 27. Vaciar todo el carrito
+# Esperado: 200 Carrito vaciado correctamente.
+DELETE http://localhost:3000/carrito/1
+
+
+### 28. Comprobar carrito vacío
+# Esperado: 200; detalles: [], subtotal: "0.00", localId: null si existe el carrito.
+GET http://localhost:3000/carrito/1
