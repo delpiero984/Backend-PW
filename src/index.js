@@ -31,21 +31,7 @@ function errorHTTP(status, message) {
     return error
 }
 
-// Reintentar únicamente transacciones que Prisma ha revertido por conflictos.
-async function transaccion(accion) {
-    for (let intento = 1; intento <= 3; intento++) {
-        try {
-            return await prisma.$transaction(accion, {
-                isolationLevel: "Serializable"
-            })
-        } catch (error) {
-            if (intento === 3 ||
-                (error.code !== "P2034" && error.code !== "P2002")) {
-                throw error
-            }
-        }
-    }
-}
+
 
 app.get("/locales", async function(req, resp) {
     const locales = await prisma.local.findMany({ orderBy: { id: "asc" } })
@@ -201,28 +187,6 @@ app.get("/carrito/:usuarioId", async function(req, resp) {
 
     resp.json(carrito)
 })
-app.get("/productos/sugeridos", async function(req, resp) {
-    const locales = await prisma.local.findMany({
-        where: {
-            abierto: true,
-            productos: { some: { disponible: true } }
-        },
-        orderBy: { id: "asc" },
-        take: 3,
-        include: {
-            productos: {
-                where: { disponible: true },
-                orderBy: { id: "asc" },
-                take: 1
-            }
-        }
-    })
-
-    resp.json(locales.map(({ productos, ...local }) => ({
-        producto: productos[0],
-        local: local
-    })))
-})
 app.get("/productos/:id", async function(req, resp) {
 
     const id = Number(req.params.id)
@@ -361,156 +325,171 @@ app.post("/carrito/:usuarioId", async function(req, resp) {
 
     const notaNormalizada = (nota || "").trim()
 
-    const detalle = await transaccion(async function(tx) {
+    let detalle
 
-        // Consultar y validar dentro de la misma transacción que guarda el carrito.
-        const producto = await tx.producto.findUnique({
-            where: { id: productoId },
-            include: {
-                local: true,
-                gruposOpciones: { include: { opciones: true } }
-            }
-        })
+    // Reintentar si Prisma detecta un conflicto.
+    for (let intento = 1; intento <= 3; intento++) {
+        try {
+            detalle = await prisma.$transaction(async function(tx) {
 
-        if (producto == null) {
-            throw errorHTTP(404, "Producto no encontrado")
-        }
-
-        if (!producto.local.abierto) {
-            throw errorHTTP(409, "El local se encuentra cerrado")
-        }
-
-        if (!producto.disponible) {
-            throw errorHTTP(409, "Producto agotado")
-        }
-
-        const opcionesValidas = producto.gruposOpciones.flatMap(grupo => grupo.opciones)
-
-        for (const opcionId of opciones) {
-            if (!opcionesValidas.some(opcion => opcion.id === opcionId)) {
-                throw errorHTTP(400, "Opción incorrecta")
-            }
-        }
-
-        for (const grupo of producto.gruposOpciones) {
-            const seleccionadas = grupo.opciones.filter(opcion => opciones.includes(opcion.id))
-
-            if (grupo.obligatorio && seleccionadas.length === 0) {
-                throw errorHTTP(400, "Debes seleccionar: " + grupo.nombre)
-            }
-
-            if (!grupo.multiple && seleccionadas.length > 1) {
-                throw errorHTTP(400, "Solo puedes elegir una opción de " + grupo.nombre)
-            }
-        }
-
-        let carrito = await tx.carrito.findUnique({
-            where: { usuarioId: usuarioId }
-        })
-
-        // Reemplazo: solamente un detalle agotado del carrito de este usuario.
-        if (reemplazarDetalleId !== undefined) {
-            if (carrito == null) {
-                throw errorHTTP(409, "Carrito no encontrado")
-            }
-
-            const detalleAnterior = await tx.detalleCarrito.findFirst({
-                where: {
-                    id: reemplazarDetalleId,
-                    carritoId: carrito.id,
-                    producto: { disponible: false }
-                }
-            })
-
-            if (detalleAnterior == null) {
-                throw errorHTTP(409, "No se encontró el producto agotado")
-            }
-
-            if (carrito.localId !== producto.localId) {
-                throw errorHTTP(409, "El producto debe pertenecer al mismo local")
-            }
-
-            await tx.detalleCarrito.delete({ where: { id: reemplazarDetalleId } })
-        }
-
-        if (carrito == null) {
-            carrito = await tx.carrito.create({
-                data: { usuarioId: usuarioId, localId: producto.localId }
-            })
-        }
-
-        // Cambio de local: conservar el texto que reconoce el modal del frontend.
-        if (carrito.localId != null && carrito.localId !== producto.localId) {
-            if (cambiarLocal !== true) {
-                throw errorHTTP(409, "El carrito contiene productos de otro local")
-            }
-
-            await tx.detalleCarrito.deleteMany({ where: { carritoId: carrito.id } })
-
-            carrito = await tx.carrito.update({
-                where: { id: carrito.id },
-                data: { localId: producto.localId }
-            })
-        }
-
-        if (carrito.localId == null) {
-            carrito = await tx.carrito.update({
-                where: { id: carrito.id },
-                data: { localId: producto.localId }
-            })
-        }
-
-        // Agrupar únicamente productos con las mismas opciones y nota.
-        const detalles = await tx.detalleCarrito.findMany({
-            where: { carritoId: carrito.id, productoId: productoId },
-            include: { opciones: true },
-            orderBy: { id: "asc" }
-        })
-
-        const iguales = detalles.filter(detalle =>
-            (detalle.nota || "").trim() === notaNormalizada &&
-            detalle.opciones.length === opciones.length &&
-            detalle.opciones.every(opcion => opciones.includes(opcion.opcionId))
-        )
-
-        if (iguales.length > 0) {
-            let cantidadTotal = cantidad
-
-            for (const item of iguales) {
-                cantidadTotal += item.cantidad
-            }
-
-            if (cantidadTotal > MAX_CANTIDAD) {
-                throw errorHTTP(400, "La cantidad máxima es " + MAX_CANTIDAD)
-            }
-
-            // Consolidar también las filas duplicadas de esta configuración.
-            if (iguales.length > 1) {
-                await tx.detalleCarrito.deleteMany({
-                    where: { id: { in: iguales.slice(1).map(item => item.id) } }
+                // Consultar y validar dentro de la misma transacción que guarda el carrito.
+                const producto = await tx.producto.findUnique({
+                    where: { id: productoId },
+                    include: {
+                        local: true,
+                        gruposOpciones: { include: { opciones: true } }
+                    }
                 })
-            }
 
-            return await tx.detalleCarrito.update({
-                where: { id: iguales[0].id },
-                data: { cantidad: cantidadTotal },
-                include: { opciones: true }
-            })
-        }
-
-        return await tx.detalleCarrito.create({
-            data: {
-                carritoId: carrito.id,
-                productoId: productoId,
-                cantidad: cantidad,
-                nota: notaNormalizada || null,
-                opciones: {
-                    create: opciones.map(id => ({ opcionId: id }))
+                if (producto == null) {
+                    throw errorHTTP(404, "Producto no encontrado")
                 }
-            },
-            include: { opciones: true }
-        })
-    })
+
+                if (!producto.local.abierto) {
+                    throw errorHTTP(409, "El local se encuentra cerrado")
+                }
+
+                if (!producto.disponible) {
+                    throw errorHTTP(409, "Producto agotado")
+                }
+
+                const opcionesValidas = producto.gruposOpciones.flatMap(grupo => grupo.opciones)
+
+                for (const opcionId of opciones) {
+                    if (!opcionesValidas.some(opcion => opcion.id === opcionId)) {
+                        throw errorHTTP(400, "Opción incorrecta")
+                    }
+                }
+
+                for (const grupo of producto.gruposOpciones) {
+                    const seleccionadas = grupo.opciones.filter(opcion => opciones.includes(opcion.id))
+
+                    if (grupo.obligatorio && seleccionadas.length === 0) {
+                        throw errorHTTP(400, "Debes seleccionar: " + grupo.nombre)
+                    }
+
+                    if (!grupo.multiple && seleccionadas.length > 1) {
+                        throw errorHTTP(400, "Solo puedes elegir una opción de " + grupo.nombre)
+                    }
+                }
+
+                let carrito = await tx.carrito.findUnique({
+                    where: { usuarioId: usuarioId }
+                })
+
+                // Reemplazo: solamente un detalle agotado del carrito de este usuario.
+                if (reemplazarDetalleId !== undefined) {
+                    if (carrito == null) {
+                        throw errorHTTP(409, "Carrito no encontrado")
+                    }
+
+                    const detalleAnterior = await tx.detalleCarrito.findFirst({
+                        where: {
+                            id: reemplazarDetalleId,
+                            carritoId: carrito.id,
+                            producto: { disponible: false }
+                        }
+                    })
+
+                    if (detalleAnterior == null) {
+                        throw errorHTTP(409, "No se encontró el producto agotado")
+                    }
+
+                    if (carrito.localId !== producto.localId) {
+                        throw errorHTTP(409, "El producto debe pertenecer al mismo local")
+                    }
+
+                    await tx.detalleCarrito.delete({ where: { id: reemplazarDetalleId } })
+                }
+
+                if (carrito == null) {
+                    carrito = await tx.carrito.create({
+                        data: { usuarioId: usuarioId, localId: producto.localId }
+                    })
+                }
+
+                // Cambio de local: conservar el texto que reconoce el modal del frontend.
+                if (carrito.localId != null && carrito.localId !== producto.localId) {
+                    if (cambiarLocal !== true) {
+                        throw errorHTTP(409, "El carrito contiene productos de otro local")
+                    }
+
+                    await tx.detalleCarrito.deleteMany({ where: { carritoId: carrito.id } })
+
+                    carrito = await tx.carrito.update({
+                        where: { id: carrito.id },
+                        data: { localId: producto.localId }
+                    })
+                }
+
+                if (carrito.localId == null) {
+                    carrito = await tx.carrito.update({
+                        where: { id: carrito.id },
+                        data: { localId: producto.localId }
+                    })
+                }
+
+                // Agrupar únicamente productos con las mismas opciones y nota.
+                const detalles = await tx.detalleCarrito.findMany({
+                    where: { carritoId: carrito.id, productoId: productoId },
+                    include: { opciones: true },
+                    orderBy: { id: "asc" }
+                })
+
+                const iguales = detalles.filter(detalle =>
+                    (detalle.nota || "").trim() === notaNormalizada &&
+                    detalle.opciones.length === opciones.length &&
+                    detalle.opciones.every(opcion => opciones.includes(opcion.opcionId))
+                )
+
+                if (iguales.length > 0) {
+                    let cantidadTotal = cantidad
+
+                    for (const item of iguales) {
+                        cantidadTotal += item.cantidad
+                    }
+
+                    if (cantidadTotal > MAX_CANTIDAD) {
+                        throw errorHTTP(400, "La cantidad máxima es " + MAX_CANTIDAD)
+                    }
+
+                    // Consolidar también las filas duplicadas de esta configuración.
+                    if (iguales.length > 1) {
+                        await tx.detalleCarrito.deleteMany({
+                            where: { id: { in: iguales.slice(1).map(item => item.id) } }
+                        })
+                    }
+
+                    return await tx.detalleCarrito.update({
+                        where: { id: iguales[0].id },
+                        data: { cantidad: cantidadTotal },
+                        include: { opciones: true }
+                    })
+                }
+
+                return await tx.detalleCarrito.create({
+                    data: {
+                        carritoId: carrito.id,
+                        productoId: productoId,
+                        cantidad: cantidad,
+                        nota: notaNormalizada || null,
+                        opciones: {
+                            create: opciones.map(id => ({ opcionId: id }))
+                        }
+                    },
+                    include: { opciones: true }
+                })
+            }, {
+                isolationLevel: "Serializable"
+            })
+            break
+        } catch (error) {
+            if (intento === 3 ||
+                (error.code !== "P2034" && error.code !== "P2002")) {
+                throw error
+            }
+        }
+    }
 
     // Se mantiene 201 para las operaciones exitosas del POST existente.
     resp.status(201).json(detalle)
@@ -528,39 +507,54 @@ app.put("/carrito/:usuarioId/:detalleId", async function(req, resp) {
         return
     }
 
-    const actualizado = await transaccion(async function(tx) {
-        const detalle = await tx.detalleCarrito.findFirst({
-            where: {
-                id: detalleId,
-                carrito: { usuarioId: usuarioId }
-            },
-            include: { producto: { include: { local: true } } }
-        })
+    let actualizado
 
-        if (detalle == null) {
-            throw errorHTTP(404, "Producto no encontrado en el carrito")
+    // Reintentar si Prisma detecta un conflicto.
+    for (let intento = 1; intento <= 3; intento++) {
+        try {
+            actualizado = await prisma.$transaction(async function(tx) {
+                const detalle = await tx.detalleCarrito.findFirst({
+                    where: {
+                        id: detalleId,
+                        carrito: { usuarioId: usuarioId }
+                    },
+                    include: { producto: { include: { local: true } } }
+                })
+
+                if (detalle == null) {
+                    throw errorHTTP(404, "Producto no encontrado en el carrito")
+                }
+
+                // Permitir disminuir o quitar, incluso si el producto se agotó o el local cerró.
+                if (cantidad > detalle.cantidad) {
+                    if (cantidad > MAX_CANTIDAD) {
+                        throw errorHTTP(400, "La cantidad máxima es " + MAX_CANTIDAD)
+                    }
+
+                    if (!detalle.producto.disponible) {
+                        throw errorHTTP(409, "Producto agotado")
+                    }
+
+                    if (!detalle.producto.local.abierto) {
+                        throw errorHTTP(409, "El local se encuentra cerrado")
+                    }
+                }
+
+                return await tx.detalleCarrito.update({
+                    where: { id: detalleId },
+                    data: { cantidad: cantidad }
+                })
+            }, {
+                isolationLevel: "Serializable"
+            })
+            break
+        } catch (error) {
+            if (intento === 3 ||
+                (error.code !== "P2034" && error.code !== "P2002")) {
+                throw error
+            }
         }
-
-        // Permitir disminuir o quitar, incluso si el producto se agotó o el local cerró.
-        if (cantidad > detalle.cantidad) {
-            if (cantidad > MAX_CANTIDAD) {
-                throw errorHTTP(400, "La cantidad máxima es " + MAX_CANTIDAD)
-            }
-
-            if (!detalle.producto.disponible) {
-                throw errorHTTP(409, "Producto agotado")
-            }
-
-            if (!detalle.producto.local.abierto) {
-                throw errorHTTP(409, "El local se encuentra cerrado")
-            }
-        }
-
-        return await tx.detalleCarrito.update({
-            where: { id: detalleId },
-            data: { cantidad: cantidad }
-        })
-    })
+    }
 
     resp.json(actualizado)
 })
@@ -579,47 +573,62 @@ app.delete("/carrito/:usuarioId/:detalleId", async function(req, resp) {
         return
     }
 
-    const eliminado = await transaccion(async function(tx) {
+    let eliminado
 
-        const detalle = await tx.detalleCarrito.findFirst({
-            where: {
-                id: detalleId,
-                carrito: {
-                    usuarioId: usuarioId
+    // Reintentar si Prisma detecta un conflicto.
+    for (let intento = 1; intento <= 3; intento++) {
+        try {
+            eliminado = await prisma.$transaction(async function(tx) {
+
+                const detalle = await tx.detalleCarrito.findFirst({
+                    where: {
+                        id: detalleId,
+                        carrito: {
+                            usuarioId: usuarioId
+                        }
+                    }
+                })
+
+                if (detalle == null) {
+                    return null
                 }
-            }
-        })
 
-        if (detalle == null) {
-            return null
-        }
+                await tx.detalleCarrito.delete({
+                    where: {
+                        id: detalleId
+                    }
+                })
 
-        await tx.detalleCarrito.delete({
-            where: {
-                id: detalleId
-            }
-        })
+                const cantidad = await tx.detalleCarrito.count({
+                    where: {
+                        carritoId: detalle.carritoId
+                    }
+                })
 
-        const cantidad = await tx.detalleCarrito.count({
-            where: {
-                carritoId: detalle.carritoId
-            }
-        })
-
-        if (cantidad === 0) {
-            await tx.carrito.update({
-                where: {
-                    id: detalle.carritoId
-                },
-                data: {
-                    localId: null
+                if (cantidad === 0) {
+                    await tx.carrito.update({
+                        where: {
+                            id: detalle.carritoId
+                        },
+                        data: {
+                            localId: null
+                        }
+                    })
                 }
+
+                return detalle
+
+            }, {
+                isolationLevel: "Serializable"
             })
+            break
+        } catch (error) {
+            if (intento === 3 ||
+                (error.code !== "P2034" && error.code !== "P2002")) {
+                throw error
+            }
         }
-
-        return detalle
-
-    })
+    }
 
     if (eliminado == null) {
         resp.status(404).json({
@@ -643,34 +652,47 @@ app.delete("/carrito/:usuarioId", async function(req, resp) {
         return
     }
 
-    await transaccion(async function(tx) {
+    // Reintentar si Prisma detecta un conflicto.
+    for (let intento = 1; intento <= 3; intento++) {
+        try {
+            await prisma.$transaction(async function(tx) {
 
-        const carrito = await tx.carrito.findUnique({
-            where: {
-                usuarioId: usuarioId
+                const carrito = await tx.carrito.findUnique({
+                    where: {
+                        usuarioId: usuarioId
+                    }
+                })
+
+                if (carrito == null) {
+                    return
+                }
+
+                await tx.detalleCarrito.deleteMany({
+                    where: {
+                        carritoId: carrito.id
+                    }
+                })
+
+                await tx.carrito.update({
+                    where: {
+                        id: carrito.id
+                    },
+                    data: {
+                        localId: null
+                    }
+                })
+
+            }, {
+                isolationLevel: "Serializable"
+            })
+            break
+        } catch (error) {
+            if (intento === 3 ||
+                (error.code !== "P2034" && error.code !== "P2002")) {
+                throw error
             }
-        })
-
-        if (carrito == null) {
-            return
         }
-
-        await tx.detalleCarrito.deleteMany({
-            where: {
-                carritoId: carrito.id
-            }
-        })
-
-        await tx.carrito.update({
-            where: {
-                id: carrito.id
-            },
-            data: {
-                localId: null
-            }
-        })
-
-    })
+    }
 
     resp.json({
         message: "Carrito vaciado correctamente"
